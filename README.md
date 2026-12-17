@@ -41,3 +41,18 @@ To connect an MCP client, configure it to launch `python -m mcp_server.server`
 from the repository root with the virtual environment's Python. The server
 reads its database settings from the environment or `.env` and connects as
 `mcp_app`.
+
+## Index the fictional policies
+
+From the repository root, with `requirements.txt` installed, run these commands.
+
+```sh
+python -m app.ingest_policies
+python -m app.ingest_policies --query 'How many casual leaves do we get in a year?'
+```
+
+Both runs should report 12 sections in `chroma_db/`. The sample query should
+return **Leave Policy / Annual leave entitlement**. Chroma downloads its default
+embedding model on the first run and uses it locally. Each Markdown file has a
+level-one document title and level-two section headings. The hardware policy
+contains a planted instruction for the later guardrail test.
