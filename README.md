@@ -56,3 +56,16 @@ return **Leave Policy / Annual leave entitlement**. Chroma downloads its default
 embedding model on the first run and uses it locally. Each Markdown file has a
 level-one document title and level-two section headings. The hardware policy
 contains a planted instruction for the later guardrail test.
+
+## Ask a policy question
+
+Index the policies and set `GROQ_API_KEY` and `LLM_MODEL` in `.env` before running
+the policy lookup.
+
+```sh
+python -m app.policy_rag 'How many casual leaves do we get in a year?'
+```
+
+Chroma retrieves policy sections. Groq selects the paragraphs that support the
+answer, and the app prints their original text with document and section citations.
+If the retrieved sections do not support an answer, the app says it does not know.
