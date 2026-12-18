@@ -16,6 +16,7 @@ from mcp.types import TextContent
 from app.guardrails import EMPLOYEE_ID, GuardDecision, check_input
 from app.ingest_policies import PROJECT_ROOT, open_policy_collection
 from app.mcp_client import open_employee_session
+from app.pii import redact_pii
 from app.policy_rag import PolicySource, answer_policy
 
 DATA_UNAVAILABLE = "Employee data is temporarily unavailable. Please try again."
@@ -34,6 +35,7 @@ LEAVE_QUANTITY = re.compile(r"\b(?:available|how many|how much)\b", re.I)
 PROFILE = re.compile(
     r"\b(?:profiles?|email|e-mail|phone|department|role|name|contact details)\b", re.I
 )
+HELPDESK = re.compile(r"\bhelp\s*desk\b", re.I)
 POLICY_TOPIC = re.compile(
     r"\b(?:polic(?:y|ies)|hr|it|leaves?|pto|vacation|remote|work from home|wfh|"
     r"password|security|vpn|hardware|laptop|equipment|device|expenses?|reimburse\w*|"
@@ -70,7 +72,7 @@ class EmployeeDataError(Exception):
     pass
 
 
-async def _guard(state: AgentState) -> Command[Literal["login", "__end__"]]:
+async def _guard(state: AgentState) -> Command[Literal["login", "output_guard"]]:
     decision = await check_input(state["question"])
     if decision == GuardDecision.ALLOW:
         return Command(goto="login")
@@ -78,7 +80,7 @@ async def _guard(state: AgentState) -> Command[Literal["login", "__end__"]]:
         GuardDecision.INJECTION: INJECTION_BLOCKED,
         GuardDecision.OUT_OF_SCOPE: OUT_OF_SCOPE,
     }.get(decision, GUARD_UNAVAILABLE)
-    return Command(update={"answer": AgentAnswer(message)}, goto=END)
+    return Command(update={"answer": AgentAnswer(message)}, goto="output_guard")
 
 
 async def _employee_lookup(
@@ -102,20 +104,24 @@ async def _employee_lookup(
 
 async def _login(
     state: AgentState, runtime: Runtime[AgentContext]
-) -> Command[Literal["router", "__end__"]]:
+) -> Command[Literal["router", "output_guard"]]:
     login_id = state["login_id"]
     try:
         profile = await _employee_lookup(
             runtime.context.session, "get_employee_profile", login_id
         )
     except (McpError, EmployeeDataError):
-        return Command(update={"answer": AgentAnswer(DATA_UNAVAILABLE)}, goto=END)
+        return Command(update={"answer": AgentAnswer(DATA_UNAVAILABLE)}, goto="output_guard")
 
     if profile is None:
-        return Command(update={"answer": AgentAnswer("Login employee not found.")}, goto=END)
+        return Command(
+            update={"answer": AgentAnswer("Login employee not found.")}, goto="output_guard"
+        )
     role = profile.get("role")
     if role not in ("employee", "hr"):
-        return Command(update={"answer": AgentAnswer("Access denied.")}, goto=END)
+        return Command(
+            update={"answer": AgentAnswer("Access denied.")}, goto="output_guard"
+        )
     return Command(update={"role": role}, goto="router")
 
 
@@ -129,6 +135,8 @@ async def _route(state: AgentState) -> Command[Literal["policy", "employee_data"
         return Command(
             update={"tool": "get_leave_balance", "is_self": is_self}, goto="employee_data"
         )
+    if not has_id and HELPDESK.search(question) and PROFILE.search(question):
+        return Command(goto="policy")
     if PROFILE.search(question) and not PROCEDURE.search(question):
         return Command(
             update={"tool": "get_employee_profile", "is_self": is_self}, goto="employee_data"
@@ -196,6 +204,14 @@ async def _refuse(state: AgentState) -> dict:
     return {"answer": AgentAnswer(OUT_OF_SCOPE)}
 
 
+async def _output_guard(state: AgentState) -> dict:
+    answer = state["answer"]
+    return {"answer": AgentAnswer(
+        text=redact_pii(answer.text),
+        sources=tuple(source.redacted() for source in answer.sources),
+    )}
+
+
 agent_graph = (
     StateGraph(AgentState, context_schema=AgentContext)
     .add_node("guard", _guard)
@@ -204,10 +220,12 @@ agent_graph = (
     .add_node("policy", _policy)
     .add_node("employee_data", _employee_data)
     .add_node("refuse", _refuse)
+    .add_node("output_guard", _output_guard)
     .add_edge(START, "guard")
-    .add_edge("policy", END)
-    .add_edge("employee_data", END)
-    .add_edge("refuse", END)
+    .add_edge("policy", "output_guard")
+    .add_edge("employee_data", "output_guard")
+    .add_edge("refuse", "output_guard")
+    .add_edge("output_guard", END)
     .compile()
 )
 

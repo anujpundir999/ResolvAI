@@ -92,3 +92,7 @@ classification and policy retrieval.
 Employees can access their own records, and the HR role can access records by
 employee ID. The login's role comes from the seeded database. Login selection is
 for this fictional demo.
+
+The output guard redacts email addresses, phone numbers, Aadhaar and PAN patterns
+in response text and citations. The fictional public HR and IT helpdesk email
+addresses and the IT helpdesk phone listed in the policies are allow-listed.

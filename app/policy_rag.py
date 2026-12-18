@@ -9,6 +9,7 @@ from groq import APIError, Groq
 
 from app.guardrails import is_injection
 from app.ingest_policies import PROJECT_ROOT, open_policy_collection
+from app.pii import redact_pii
 
 UNKNOWN_POLICY = "I don't know based on the available company policies."
 
@@ -27,6 +28,13 @@ class PolicySource:
     document: str
     section: str
     filename: str
+
+    def redacted(self) -> "PolicySource":
+        return PolicySource(
+            document=redact_pii(self.document),
+            section=redact_pii(self.section),
+            filename=redact_pii(self.filename),
+        )
 
 
 @dataclass(frozen=True)
@@ -140,8 +148,9 @@ def main() -> None:
                 answer = answer_policy(
                     question, collection=collection, client=client, model=model
                 )
-                print(f"{question}\n{answer.text}")
+                print(f"{redact_pii(question)}\n{redact_pii(answer.text)}")
                 for source in answer.sources:
+                    source = source.redacted()
                     print(f"- {source.document} / {source.section} ({source.filename})")
                 print()
     except APIError as error:
