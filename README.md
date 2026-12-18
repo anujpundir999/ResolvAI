@@ -96,3 +96,17 @@ for this fictional demo.
 The output guard redacts email addresses, phone numbers, Aadhaar and PAN patterns
 in response text and citations. The fictional public HR and IT helpdesk email
 addresses and the IT helpdesk phone listed in the policies are allow-listed.
+
+## Open the chat interface
+
+With Postgres running, policies indexed, and the dependencies installed, start
+Streamlit from the repository root.
+
+```sh
+python -m streamlit run app/ui.py --server.address 127.0.0.1
+```
+
+Open `http://localhost:8501`. Select a fictional employee in the sidebar, then
+ask questions in the chat. Policy citations appear under answers. Switching
+employees clears the previous chat history. The interface uses the same
+`run_agent()` workflow as the command line.
