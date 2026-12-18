@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock, call, patch
 from mcp.types import CallToolResult
 
 from app.agent import ACCESS_DENIED, AgentContext, agent_graph
+from app.guardrails import GuardDecision
 
 
 class AgentAccessTests(unittest.TestCase):
@@ -15,7 +16,13 @@ class AgentAccessTests(unittest.TestCase):
         if balance is not None:
             results.append(CallToolResult(content=[], structuredContent=balance))
         session.call_tool = AsyncMock(side_effect=results)
-        with patch("app.agent.Groq") as groq:
+        with (
+            patch("app.agent.Groq") as groq,
+            patch(
+                "app.agent.check_input", new_callable=AsyncMock,
+                return_value=GuardDecision.ALLOW,
+            ),
+        ):
             state = await agent_graph.ainvoke(
                 {"question": question, "login_id": login_id},
                 context=AgentContext(session),

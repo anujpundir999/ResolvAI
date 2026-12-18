@@ -13,13 +13,16 @@ from langgraph.types import Command
 from mcp import ClientSession, McpError
 from mcp.types import TextContent
 
+from app.guardrails import EMPLOYEE_ID, GuardDecision, check_input
 from app.ingest_policies import PROJECT_ROOT, open_policy_collection
 from app.mcp_client import open_employee_session
 from app.policy_rag import PolicySource, answer_policy
 
-EMPLOYEE_ID = re.compile(r"\bE[0-9]{3}\b", re.IGNORECASE)
 DATA_UNAVAILABLE = "Employee data is temporarily unavailable. Please try again."
 ACCESS_DENIED = "Access denied. You can only view your own employee data."
+INJECTION_BLOCKED = "Request blocked because it appears to contain a prompt injection."
+OUT_OF_SCOPE = "I can only help with HR and IT helpdesk questions."
+GUARD_UNAVAILABLE = "The input safety check is unavailable. Please try again later."
 
 EmployeeTool = Literal["get_employee_profile", "get_leave_balance"]
 OWN_RECORD = re.compile(
@@ -65,6 +68,17 @@ class AgentContext:
 
 class EmployeeDataError(Exception):
     pass
+
+
+async def _guard(state: AgentState) -> Command[Literal["login", "__end__"]]:
+    decision = await check_input(state["question"])
+    if decision == GuardDecision.ALLOW:
+        return Command(goto="login")
+    message = {
+        GuardDecision.INJECTION: INJECTION_BLOCKED,
+        GuardDecision.OUT_OF_SCOPE: OUT_OF_SCOPE,
+    }.get(decision, GUARD_UNAVAILABLE)
+    return Command(update={"answer": AgentAnswer(message)}, goto=END)
 
 
 async def _employee_lookup(
@@ -179,17 +193,18 @@ async def _employee_data(state: AgentState, runtime: Runtime[AgentContext]) -> d
 
 
 async def _refuse(state: AgentState) -> dict:
-    return {"answer": AgentAnswer("I can only help with HR and IT helpdesk questions.")}
+    return {"answer": AgentAnswer(OUT_OF_SCOPE)}
 
 
 agent_graph = (
     StateGraph(AgentState, context_schema=AgentContext)
+    .add_node("guard", _guard)
     .add_node("login", _login)
     .add_node("router", _route)
     .add_node("policy", _policy)
     .add_node("employee_data", _employee_data)
     .add_node("refuse", _refuse)
-    .add_edge(START, "login")
+    .add_edge(START, "guard")
     .add_edge("policy", END)
     .add_edge("employee_data", END)
     .add_edge("refuse", END)

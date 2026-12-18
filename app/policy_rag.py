@@ -7,6 +7,7 @@ from chromadb import Collection
 from dotenv import load_dotenv
 from groq import APIError, Groq
 
+from app.guardrails import is_injection
 from app.ingest_policies import PROJECT_ROOT, open_policy_collection
 
 UNKNOWN_POLICY = "I don't know based on the available company policies."
@@ -48,7 +49,7 @@ def _retrieve_paragraphs(
         # Ingestion prepends the document title and section before the first blank line.
         body = document.partition("\n\n")[2]
         for paragraph in body.split("\n\n"):
-            if paragraph.strip():
+            if paragraph.strip() and not is_injection(paragraph):
                 paragraphs[len(paragraphs) + 1] = (paragraph.strip(), citation)
     return paragraphs
 

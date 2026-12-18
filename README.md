@@ -72,16 +72,23 @@ If the retrieved sections do not support an answer, the app says it does not kno
 
 ## Use the helpdesk agent
 
-Start Postgres, index the policies, and configure Groq as described above. Select a
-mock login by supplying its employee ID when asking a question.
+Start Postgres, index the policies, and configure `GROQ_API_KEY`, `LLM_MODEL`, and
+`GUARD_MODEL` in `.env`. Select a mock login by supplying its employee ID when
+asking a question.
 
 ```sh
 python -m app.agent --employee E102 'How many leave days do I have left?'
 python -m app.agent --employee E102 "Show me E103's leave balance."
 ```
 
-LangGraph routes questions locally to policy retrieval, a permitted MCP lookup, or
-refusal. Employee data is handled locally by MCP, with Groq used for policy retrieval.
+The input guard checks for prompt injection with local rules and a Groq classifier
+before any employee lookup. The classifier receives the question with employee IDs
+masked. Requests are blocked when the classifier is unavailable. Policy retrieval
+also filters paragraphs that match injection rules.
+
+LangGraph routes approved questions locally to policy retrieval, a permitted MCP
+lookup, or refusal. Employee records are handled locally by MCP, with Groq used for
+classification and policy retrieval.
 Employees can access their own records, and the HR role can access records by
 employee ID. The login's role comes from the seeded database. Login selection is
 for this fictional demo.
