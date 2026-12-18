@@ -110,3 +110,19 @@ Open `http://localhost:8501`. Select a fictional employee in the sidebar, then
 ask questions in the chat. Policy citations appear under answers. Switching
 employees clears the previous chat history. The interface uses the same
 `run_agent()` workflow as the command line.
+
+### Voice questions
+
+Configure `STT_MODEL`, `TTS_PROVIDER`, `TTS_MODEL`, `TTS_VOICE`, and
+`EDGE_TTS_VOICE` in `.env` using `.env.example`. In the chat, record a voice
+question and click **Send recording**. The normalized transcript, full answer,
+cited sources, and short spoken reply appear in the conversation.
+
+Whisper transcribes recordings, and the existing `run_agent()` handles the
+question with all guardrails. Orpheus speaks a redacted answer of up to 200
+characters. Set `TTS_PROVIDER=edge` to use Edge speech directly. Groq speech
+errors also trigger this fallback. The full text remains available if audio
+generation fails.
+
+Orpheus may require the organization administrator to accept its model terms
+in the Groq console. Edge playback remains available while that is pending.

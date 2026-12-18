@@ -6,6 +6,7 @@ from streamlit.testing.v1 import AppTest
 
 from app.agent import AgentAnswer
 from app.policy_rag import PolicySource
+from app.voice import SpeechAudio, VoiceTurn
 
 
 class ChatInterfaceTests(unittest.TestCase):
@@ -42,3 +43,27 @@ class ChatInterfaceTests(unittest.TestCase):
                 call(question, "E102"),
                 call("What is E101's email?", "E105"),
             ])
+
+    def test_voice_submission_and_recording_isolation(self):
+        ui_path = Path(__file__).resolve().parents[1] / "app" / "ui.py"
+        answer = AgentAnswer("Casual: 8")
+        turn = VoiceTurn(
+            "How many leave days does E102 have left?", answer,
+            SpeechAudio(b"RIFFtest-audio", "audio/wav", "groq"),
+        )
+        with patch("app.voice.run_voice", new_callable=AsyncMock, return_value=turn) as voice:
+            app = AppTest.from_file(str(ui_path)).run(timeout=20)
+            app.audio_input[0].upload("question.wav", b"RIFFtest-recording").run()
+            self.assertFalse(app.button[0].disabled)
+            app.button[0].click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(len(app.chat_message), 2)
+            self.assertEqual(app.chat_message[0].caption[0].value, "Voice transcript")
+            self.assertIn("E102", app.chat_message[0].text[0].value)
+            self.assertEqual(app.chat_message[1].markdown[0].value, answer.text)
+            self.assertEqual(len(app.get("audio")), 1)
+            app.run()
+            voice.assert_awaited_once_with(b"RIFFtest-recording", "E102")
+            app.selectbox[0].set_value("E105").run()
+            self.assertEqual(len(app.chat_message), 0)
+            self.assertTrue(app.button[0].disabled)
