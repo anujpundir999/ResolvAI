@@ -1,0 +1,230 @@
+import argparse
+import asyncio
+import os
+import re
+from dataclasses import dataclass
+from typing import Literal, NotRequired, TypedDict
+
+from dotenv import load_dotenv
+from groq import APIError, Groq
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
+from langgraph.types import Command
+from mcp import ClientSession, McpError
+from mcp.types import TextContent
+
+from app.ingest_policies import PROJECT_ROOT, open_policy_collection
+from app.mcp_client import open_employee_session
+from app.policy_rag import PolicySource, answer_policy
+
+EMPLOYEE_ID = re.compile(r"\bE[0-9]{3}\b", re.IGNORECASE)
+DATA_UNAVAILABLE = "Employee data is temporarily unavailable. Please try again."
+ACCESS_DENIED = "Access denied. You can only view your own employee data."
+
+EmployeeTool = Literal["get_employee_profile", "get_leave_balance"]
+OWN_RECORD = re.compile(
+    r"\b(?:my|mine|myself|(?:do|did|can|may) i have|i have|am i)\b", re.I
+)
+LEAVE = re.compile(r"\b(?:leaves?|pto|vacation|days? off|time off)\b", re.I)
+BALANCE = re.compile(r"\b(?:balances?|remaining|left|unused|accrued|used|taken|still)\b", re.I)
+LEAVE_QUANTITY = re.compile(r"\b(?:available|how many|how much)\b", re.I)
+PROFILE = re.compile(
+    r"\b(?:profiles?|email|e-mail|phone|department|role|name|contact details)\b", re.I
+)
+POLICY_TOPIC = re.compile(
+    r"\b(?:polic(?:y|ies)|hr|it|leaves?|pto|vacation|remote|work from home|wfh|"
+    r"password|security|vpn|hardware|laptop|equipment|device|expenses?|reimburse\w*|"
+    r"benefits?|insurance|account|helpdesk|software|email|phone|employee)\b",
+    re.I,
+)
+PROCEDURE = re.compile(
+    r"\b(?:policy|policies|procedure|reset|change|configure|set up|update|password|vpn|security)\b",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class AgentAnswer:
+    text: str
+    sources: tuple[PolicySource, ...] = ()
+
+
+class AgentState(TypedDict):
+    question: str
+    login_id: str
+    role: NotRequired[str]
+    tool: NotRequired[EmployeeTool]
+    is_self: NotRequired[bool]
+    answer: NotRequired[AgentAnswer]
+
+
+@dataclass(frozen=True)
+class AgentContext:
+    session: ClientSession
+
+
+class EmployeeDataError(Exception):
+    pass
+
+
+async def _employee_lookup(
+    session: ClientSession, tool: EmployeeTool, employee_id: str
+) -> dict | None:
+    result = await session.call_tool(tool, {"employee_id": employee_id})
+    if result.isError:
+        if any(
+            isinstance(block, TextContent) and block.text.endswith("Employee not found.")
+            for block in result.content
+        ):
+            return None
+        raise EmployeeDataError(DATA_UNAVAILABLE)
+
+    data = result.structuredContent
+    id_key = "id" if tool == "get_employee_profile" else "employee_id"
+    if not isinstance(data, dict) or data.get(id_key) != employee_id:
+        raise EmployeeDataError(DATA_UNAVAILABLE)
+    return data
+
+
+async def _login(
+    state: AgentState, runtime: Runtime[AgentContext]
+) -> Command[Literal["router", "__end__"]]:
+    login_id = state["login_id"]
+    try:
+        profile = await _employee_lookup(
+            runtime.context.session, "get_employee_profile", login_id
+        )
+    except (McpError, EmployeeDataError):
+        return Command(update={"answer": AgentAnswer(DATA_UNAVAILABLE)}, goto=END)
+
+    if profile is None:
+        return Command(update={"answer": AgentAnswer("Login employee not found.")}, goto=END)
+    role = profile.get("role")
+    if role not in ("employee", "hr"):
+        return Command(update={"answer": AgentAnswer("Access denied.")}, goto=END)
+    return Command(update={"role": role}, goto="router")
+
+
+async def _route(state: AgentState) -> Command[Literal["policy", "employee_data", "refuse"]]:
+    question = state["question"]
+    is_self = bool(OWN_RECORD.search(question))
+    has_id = bool(EMPLOYEE_ID.search(question))
+    if LEAVE.search(question) and (
+        BALANCE.search(question) or ((has_id or is_self) and LEAVE_QUANTITY.search(question))
+    ):
+        return Command(
+            update={"tool": "get_leave_balance", "is_self": is_self}, goto="employee_data"
+        )
+    if PROFILE.search(question) and not PROCEDURE.search(question):
+        return Command(
+            update={"tool": "get_employee_profile", "is_self": is_self}, goto="employee_data"
+        )
+    # Keep questions with employee IDs within the local lookup paths.
+    if has_id:
+        return Command(goto="refuse")
+    return Command(goto="policy" if POLICY_TOPIC.search(question) else "refuse")
+
+
+def _policy(state: AgentState) -> dict:
+    model = os.environ.get("LLM_MODEL")
+    if not model or not os.environ.get("GROQ_API_KEY"):
+        return {"answer": AgentAnswer("Set LLM_MODEL and GROQ_API_KEY to ask policy questions.")}
+    try:
+        with Groq(timeout=20.0, max_retries=1) as client:
+            answer = answer_policy(
+                state["question"], collection=open_policy_collection(), client=client, model=model
+            )
+    except APIError:
+        return {"answer": AgentAnswer("Policy answers are temporarily unavailable. Please try again.")}
+    return {"answer": AgentAnswer(answer.text, answer.sources)}
+
+
+async def _employee_data(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
+    targets = list(dict.fromkeys(EMPLOYEE_ID.findall(state["question"].upper())))
+    if not targets and state["is_self"]:
+        targets = [state["login_id"]]
+    if not targets:
+        return {"answer": AgentAnswer("Please specify an employee ID, such as E102.")}
+
+    # The role comes from the login lookup, and every target is checked before any query.
+    if state["role"] != "hr" and any(target != state["login_id"] for target in targets):
+        return {"answer": AgentAnswer(ACCESS_DENIED)}
+
+    tool = state["tool"]
+    answers = []
+    try:
+        for target in targets:
+            data = await _employee_lookup(runtime.context.session, tool, target)
+            if data is None:
+                answers.append(f"Employee {target} not found.")
+            elif tool == "get_leave_balance":
+                balances = data["days_left"]
+                if not balances:
+                    answers.append(f"No leave balances are available for {target}.")
+                    continue
+                lines = [f"{target} remaining leave days"]
+                lines.extend(
+                    f"- {leave_type.capitalize()}: {days}"
+                    for leave_type, days in balances.items()
+                )
+                answers.append("\n".join(lines))
+            else:
+                fields = ("name", "email", "phone", "department", "role")
+                lines = [f"Employee {target}"]
+                lines.extend(f"- {field.capitalize()}: {data[field]}" for field in fields)
+                answers.append("\n".join(lines))
+    except (McpError, EmployeeDataError, KeyError, AttributeError):
+        return {"answer": AgentAnswer(DATA_UNAVAILABLE)}
+    return {"answer": AgentAnswer("\n\n".join(answers))}
+
+
+async def _refuse(state: AgentState) -> dict:
+    return {"answer": AgentAnswer("I can only help with HR and IT helpdesk questions.")}
+
+
+agent_graph = (
+    StateGraph(AgentState, context_schema=AgentContext)
+    .add_node("login", _login)
+    .add_node("router", _route)
+    .add_node("policy", _policy)
+    .add_node("employee_data", _employee_data)
+    .add_node("refuse", _refuse)
+    .add_edge(START, "login")
+    .add_edge("policy", END)
+    .add_edge("employee_data", END)
+    .add_edge("refuse", END)
+    .compile()
+)
+
+
+async def run_agent(question: str, employee_id: str) -> AgentAnswer:
+    """Run the helpdesk workflow using a mock login selected outside the question."""
+    login_id = employee_id.strip().upper()
+    if not EMPLOYEE_ID.fullmatch(login_id):
+        return AgentAnswer("Invalid login employee ID. Use an ID such as E102.")
+
+    load_dotenv(PROJECT_ROOT / ".env")
+    try:
+        async with open_employee_session() as session:
+            result = await agent_graph.ainvoke(
+                {"question": question, "login_id": login_id},
+                context=AgentContext(session),
+            )
+    except (McpError, OSError, ExceptionGroup):
+        return AgentAnswer(DATA_UNAVAILABLE)
+    return result["answer"]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Ask the HR and IT helpdesk agent.")
+    parser.add_argument("--employee", required=True, help="Mock login employee ID.")
+    parser.add_argument("question", help="Your helpdesk question.")
+    args = parser.parse_args()
+    answer = asyncio.run(run_agent(args.question, args.employee))
+    print(answer.text)
+    for source in answer.sources:
+        print(f"- {source.document} / {source.section} ({source.filename})")
+
+
+if __name__ == "__main__":
+    main()

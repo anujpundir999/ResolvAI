@@ -69,3 +69,19 @@ python -m app.policy_rag 'How many casual leaves do we get in a year?'
 Chroma retrieves policy sections. Groq selects the paragraphs that support the
 answer, and the app prints their original text with document and section citations.
 If the retrieved sections do not support an answer, the app says it does not know.
+
+## Use the helpdesk agent
+
+Start Postgres, index the policies, and configure Groq as described above. Select a
+mock login by supplying its employee ID when asking a question.
+
+```sh
+python -m app.agent --employee E102 'How many leave days do I have left?'
+python -m app.agent --employee E102 "Show me E103's leave balance."
+```
+
+LangGraph routes questions locally to policy retrieval, a permitted MCP lookup, or
+refusal. Employee data is handled locally by MCP, with Groq used for policy retrieval.
+Employees can access their own records, and the HR role can access records by
+employee ID. The login's role comes from the seeded database. Login selection is
+for this fictional demo.
