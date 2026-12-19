@@ -24,6 +24,8 @@ ACCESS_DENIED = "Access denied. You can only view your own employee data."
 INJECTION_BLOCKED = "Request blocked because it appears to contain a prompt injection."
 OUT_OF_SCOPE = "I can only help with HR and IT helpdesk questions."
 GUARD_UNAVAILABLE = "The input safety check is unavailable. Please try again later."
+TICKET_UNCONFIRMED = "Ticket creation could not be confirmed. Check with the helpdesk before retrying."
+TICKET_ACCESS_DENIED = "Access denied. You can only create a ticket for your own login."
 
 EmployeeTool = Literal["get_employee_profile", "get_leave_balance"]
 OWN_RECORD = re.compile(
@@ -46,6 +48,25 @@ PROCEDURE = re.compile(
     r"\b(?:policy|policies|procedure|reset|change|configure|set up|update|password|vpn|security)\b",
     re.I,
 )
+TICKET_REQUEST = re.compile(
+    r"(?:^|(?<=[.!?,])\s+)(?:(?:please|(?:can|could|would)\s+you(?:\s+please)?)\s+)?"
+    r"(?:(?:create|raise|file|submit|log)\s+(?:(?:a|an)\s+)?|open\s+(?:a|an)\s+)"
+    r"(?:(?P<category>hr|it)\s+)?(?:support\s+|helpdesk\s+)?ticket\b",
+    re.I,
+)
+TICKET_NEGATION = re.compile(
+    r"\b(?:do not|don't|never)\s+(?:create|raise|open|file|submit|log)\b", re.I
+)
+TICKET_CONDITION = re.compile(r"^\s*(?:if|unless)\b", re.I)
+HR_TICKET_TOPIC = re.compile(
+    r"\b(?:hr|leaves?|pto|payroll|salary|benefits?|insurance|expenses?|reimburse\w*|wfh|work from home)\b",
+    re.I,
+)
+IT_TICKET_TOPIC = re.compile(
+    r"\b(?:it (?:support|issue|problem|helpdesk)|vpn|password|laptop|hardware|software|device|"
+    r"printer|wifi|wi-fi|computer|account)\b",
+    re.I,
+)
 
 
 @dataclass(frozen=True)
@@ -60,6 +81,8 @@ class AgentState(TypedDict):
     role: NotRequired[str]
     tool: NotRequired[EmployeeTool]
     is_self: NotRequired[bool]
+    ticket_category: NotRequired[str]
+    ticket_summary: NotRequired[str]
     answer: NotRequired[AgentAnswer]
 
 
@@ -125,8 +148,27 @@ async def _login(
     return Command(update={"role": role}, goto="router")
 
 
-async def _route(state: AgentState) -> Command[Literal["policy", "employee_data", "refuse"]]:
-    question = state["question"]
+async def _route(state: AgentState) -> Command[Literal["policy", "employee_data", "ticket", "refuse", "output_guard"]]:
+    question = state["question"].strip()
+    request = TICKET_REQUEST.search(question)
+    if request and not TICKET_NEGATION.search(question):
+        before = question[:request.start()].strip()
+        after = question[request.end():].strip(" \t\r\n:,.?!-")
+        preceding_clause = re.split(r"[.!?]\s+", before)[-1]
+        if TICKET_CONDITION.match(preceding_clause) or TICKET_CONDITION.match(after):
+            return Command(update={"answer": AgentAnswer(
+                "Please request ticket creation when you are ready to open a ticket."
+            )}, goto="output_guard")
+        after = re.sub(r"^(?:for|about|because|regarding)(?:\s+|$)", "", after, flags=re.I)
+        summary = " ".join(part for part in (before, after) if part)
+        category = (request.group("category") or "").upper()
+        if not category:
+            hr = bool(HR_TICKET_TOPIC.search(summary))
+            it = bool(IT_TICKET_TOPIC.search(summary))
+            if hr != it:
+                category = "HR" if hr else "IT"
+        return Command(update={"ticket_category": category, "ticket_summary": summary}, goto="ticket")
+
     is_self = bool(OWN_RECORD.search(question))
     has_id = bool(EMPLOYEE_ID.search(question))
     if LEAVE.search(question) and (
@@ -200,6 +242,41 @@ async def _employee_data(state: AgentState, runtime: Runtime[AgentContext]) -> d
     return {"answer": AgentAnswer("\n\n".join(answers))}
 
 
+async def _create_ticket(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
+    login_id = state["login_id"]
+    if any(target != login_id for target in EMPLOYEE_ID.findall(state["question"].upper())):
+        return {"answer": AgentAnswer(TICKET_ACCESS_DENIED)}
+
+    category = state["ticket_category"]
+    summary = redact_pii(state["ticket_summary"])
+    if not category or not summary:
+        return {"answer": AgentAnswer(
+            "Please specify an HR or IT ticket and describe the issue, for example: "
+            "Create an IT ticket for my VPN connection problem."
+        )}
+
+    try:
+        result = await runtime.context.session.call_tool(
+            "create_ticket", {"employee_id": login_id, "category": category, "summary": summary}
+        )
+    except (McpError, OSError):
+        return {"answer": AgentAnswer(TICKET_UNCONFIRMED)}
+
+    ticket = result.structuredContent
+    if (
+        result.isError or not isinstance(ticket, dict)
+        or type(ticket.get("id")) is not int or ticket["id"] <= 0
+        or ticket.get("employee_id") != login_id or ticket.get("category") != category
+        or ticket.get("status") != "open" or ticket.get("summary") != summary
+    ):
+        return {"answer": AgentAnswer(TICKET_UNCONFIRMED)}
+
+    return {"answer": AgentAnswer(
+        f"{category} support ticket #{ticket['id']} created for {login_id}.\n"
+        f"- Status: {ticket['status']}\n- Summary: {summary}"
+    )}
+
+
 async def _refuse(state: AgentState) -> dict:
     return {"answer": AgentAnswer(OUT_OF_SCOPE)}
 
@@ -219,11 +296,13 @@ agent_graph = (
     .add_node("router", _route)
     .add_node("policy", _policy)
     .add_node("employee_data", _employee_data)
+    .add_node("ticket", _create_ticket)
     .add_node("refuse", _refuse)
     .add_node("output_guard", _output_guard)
     .add_edge(START, "guard")
     .add_edge("policy", "output_guard")
     .add_edge("employee_data", "output_guard")
+    .add_edge("ticket", "output_guard")
     .add_edge("refuse", "output_guard")
     .add_edge("output_guard", END)
     .compile()

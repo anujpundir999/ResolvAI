@@ -9,6 +9,8 @@ from mcp.server.fastmcp.exceptions import ToolError
 from psycopg import AsyncConnection, Error
 from psycopg.rows import DictRow, dict_row
 
+from app.pii import redact_pii
+
 mcp = FastMCP("ResolvAI employee data", log_level="WARNING")
 
 
@@ -30,7 +32,7 @@ async def _database() -> AsyncIterator[AsyncConnection[DictRow]]:
         ) as connection:
             yield connection
     except Error:
-        raise ToolError("Could not read from the employee database.") from None
+        raise ToolError("Could not access the employee database.") from None
 
 
 @mcp.tool()
@@ -78,6 +80,31 @@ async def get_leave_balance(employee_id: str) -> dict[str, str | dict[str, int]]
             if row["leave_type"] is not None
         },
     }
+
+
+@mcp.tool()
+async def create_ticket(employee_id: str, category: str, summary: str) -> dict[str, str | int]:
+    """Create a local HR or IT support ticket for an employee and return its ID."""
+    if category not in ("HR", "IT"):
+        raise ToolError("Ticket category must be HR or IT.")
+    summary = redact_pii(summary.strip())
+    if not summary:
+        raise ToolError("Ticket summary is required.")
+
+    async with _database() as connection:
+        cursor = await connection.execute(
+            """
+            INSERT INTO tickets (employee_id, category, summary)
+            SELECT id, %s, %s FROM employees WHERE id = %s
+            RETURNING id, employee_id, category, summary, status
+            """,
+            (category, summary, employee_id),
+        )
+        ticket = await cursor.fetchone()
+
+    if ticket is None:
+        raise ToolError("Employee not found.")
+    return ticket
 
 
 if __name__ == "__main__":

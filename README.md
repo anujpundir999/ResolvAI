@@ -48,6 +48,7 @@ flowchart TD
     Login -->|Invalid or unavailable| Output
     Router -->|Policy| RAG[Retrieve and select policy evidence]
     Router -->|Employee data| Access[Enforce employee or HR access]
+    Router -->|Ticket request| Ticket[Verify requester and redact summary]
     Router -->|Unsupported| Output
     Policies[Markdown policies] --> Ingest[Section ingestion]
     Ingest --> Chroma[(ChromaDB)]
@@ -56,6 +57,8 @@ flowchart TD
     RAG --> Output
     Access -->|Allowed| MCP[FastMCP server over stdio]
     Access -->|Denied| Output
+    Ticket -->|Valid request| MCP
+    Ticket -->|Invalid request| Output
     Login <--> MCP
     MCP <--> DB[(Postgres)]
     MCP --> Output
@@ -74,7 +77,7 @@ flowchart TD
 - The LangGraph router uses local rules. Every approved question verifies the
   selected employee's role in Postgres. Employee access is enforced in Python
   before a target record is queried.
-- MCP exposes two parameterised lookup tools over stdio. The server runs as a
+- MCP exposes two parameterised lookup tools and `create_ticket` over stdio. The server runs as a
   subprocess inside the app container and connects using the restricted `mcp_app`
   database role. The app receives its own database credentials through Compose.
 - Local injection rules and a Groq classifier guard questions, and retrieved
@@ -83,6 +86,24 @@ flowchart TD
   Aadhaar and PAN patterns while preserving fictional public helpdesk contacts.
 - Voice and text share `run_agent()`. The voice path normalizes spoken employee
   IDs and synthesizes a short, redacted version of the response.
+- Explicit ticket requests create local HR or IT tickets under the verified
+  login. The ticket summary is redacted before storage, and the response
+  confirms the ticket number returned by MCP.
+
+## Create a support ticket
+
+In the chat or through a voice recording, explicitly request a new ticket and
+describe the problem. For example, ask "My laptop keeps crashing. Please raise
+an IT support ticket." Or use the command line in Docker.
+
+```sh
+docker compose exec app python -m app.agent --employee E102 'Create an HR ticket for my incorrect leave balance.'
+```
+
+The agent creates a record in the Postgres `tickets` table with status `open`
+and returns its ticket number. It infers HR or IT from recognizable issue
+types when the category is omitted, and asks for missing details. The verified
+login owns the ticket, so requests naming another employee ID are refused.
 
 ## Run the tests in Docker
 
@@ -96,7 +117,8 @@ docker compose exec app python -m tests.run_questions
 
 The second command updates the acceptance table in this README through its
 bind mount. The live questions require a working Groq API key and available
-model quota.
+model quota. The regression suite inserts a fictional test ticket to verify
+that the MCP write persists.
 
 ## Local Python development
 
@@ -239,7 +261,7 @@ in the Groq console. Edge playback remains available while that is pending.
 - Voice supports recorded English questions. Transcription and synthesis need
   network access, and Orpheus requires account access to the model. The text
   response is available even if synthesis fails.
-- Ticket creation and monday.com integration are planned bonus features.
+- Tickets are stored locally in Postgres. monday.com integration is planned.
 
 ## Acceptance test results
 

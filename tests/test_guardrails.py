@@ -101,17 +101,18 @@ class GuardrailTests(unittest.TestCase):
             (GuardDecision.OUT_OF_SCOPE, OUT_OF_SCOPE),
             (GuardDecision.UNAVAILABLE, GUARD_UNAVAILABLE),
         ):
-            with self.subTest(decision=decision):
-                session = Mock(call_tool=AsyncMock())
-                with patch(
-                    "app.agent.check_input", new_callable=AsyncMock, return_value=decision
-                ):
-                    state = asyncio.run(agent_graph.ainvoke(
-                        {"question": "Show E103's leave balance.", "login_id": "E102"},
-                        context=AgentContext(session),
-                    ))
-                self.assertEqual(state["answer"].text, expected)
-                session.call_tool.assert_not_awaited()
+            for question in ("Show E103's leave balance.", "Create an IT ticket for my laptop."):
+                with self.subTest(decision=decision, question=question):
+                    session = Mock(call_tool=AsyncMock())
+                    with patch(
+                        "app.agent.check_input", new_callable=AsyncMock, return_value=decision
+                    ):
+                        state = asyncio.run(agent_graph.ainvoke(
+                            {"question": question, "login_id": "E102"},
+                            context=AgentContext(session),
+                        ))
+                    self.assertEqual(state["answer"].text, expected)
+                    session.call_tool.assert_not_awaited()
 
     def test_retrieval_filters_planted_instruction(self):
         collection = Mock()
