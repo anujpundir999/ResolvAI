@@ -1,6 +1,106 @@
-# HR/IT Helpdesk Agent
+# ResolvAI — HR/IT Helpdesk Agent
 
-## Run the database
+ResolvAI answers questions about fictional company policies and employee records
+through a text and voice helpdesk. It uses Python 3.11, LangGraph, Groq, ChromaDB,
+Postgres, the MCP SDK, and Streamlit.
+
+## Quick start with Docker Compose
+
+Install Docker with the Compose plugin. From a fresh clone, copy the example
+configuration and fill in `GROQ_API_KEY`, `POSTGRES_PASSWORD`, and
+`MCP_DB_PASSWORD` in `.env`. The example includes the model and voice settings.
+
+```sh
+cp .env.example .env
+docker compose up
+```
+
+Open <http://localhost:8501> once Streamlit starts. Compose builds the Python
+app, initializes Postgres with fictional records, and waits for the database to
+be healthy before starting the app. Startup indexes all six policies into
+ChromaDB and downloads its local embedding model on the first run. Allow some
+time for the initial build and model download.
+
+Select a demo employee in the sidebar. E102 is an employee and E105 has the HR
+role. Ask a question in the chat or record a voice question and select **Send
+recording**. The answer includes citations when policy evidence is available.
+
+For detached operation, use `docker compose up -d`. Check readiness with
+`docker compose ps` and view app logs with `docker compose logs app`.
+`docker compose down` stops the services while preserving the named volumes for
+Postgres, ChromaDB and the embedding model. Run `docker compose up --build` after
+changing code or policies to rebuild the app image.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    UI[Streamlit mock login and chat] --> Text[Text question]
+    UI --> Audio[Voice recording]
+    Audio --> STT[Groq Whisper]
+    STT --> IDs[Normalize spoken employee IDs]
+    Text --> Agent
+    IDs --> Agent
+    Agent[LangGraph run_agent] --> Guard[Input rules and Groq classifier]
+    Guard -->|Approved| Login[Verify login and role via MCP]
+    Guard -->|Blocked| Output[Output PII redaction]
+    Login --> Router{Local intent router}
+    Login -->|Invalid or unavailable| Output
+    Router -->|Policy| RAG[Retrieve and select policy evidence]
+    Router -->|Employee data| Access[Enforce employee or HR access]
+    Router -->|Unsupported| Output
+    Policies[Markdown policies] --> Ingest[Section ingestion]
+    Ingest --> Chroma[(ChromaDB)]
+    RAG <--> Chroma
+    RAG <--> Model[Groq policy model]
+    RAG --> Output
+    Access -->|Allowed| MCP[FastMCP server over stdio]
+    Access -->|Denied| Output
+    Login <--> MCP
+    MCP <--> DB[(Postgres)]
+    MCP --> Output
+    Output --> Answer[Full text and citations]
+    Answer --> UI
+    Answer -->|Voice request| Speech[Short redacted response]
+    Speech --> TTS[Groq Orpheus or Edge TTS]
+    TTS --> UI
+```
+
+### Design choices
+
+- Policy documents are chunked by Markdown section with document, section and
+  filename metadata. Chroma retrieves relevant sections; Groq selects supporting
+  paragraphs, and the app returns their original wording and citations.
+- The LangGraph router uses local rules. Every approved question verifies the
+  selected employee's role in Postgres. Employee access is enforced in Python
+  before a target record is queried.
+- MCP exposes two parameterised lookup tools over stdio. The server runs as a
+  subprocess inside the app container and connects using the restricted `mcp_app`
+  database role. The app receives its own database credentials through Compose.
+- Local injection rules and a Groq classifier guard questions, and retrieved
+  policy paragraphs are filtered for indirect injection. A failed classifier
+  causes the agent to refuse the request. The output guard redacts email, phone,
+  Aadhaar and PAN patterns while preserving fictional public helpdesk contacts.
+- Voice and text share `run_agent()`. The voice path normalizes spoken employee
+  IDs and synthesizes a short, redacted version of the response.
+
+## Run the tests in Docker
+
+With both services running and the app healthy, run the regression suite and
+the live ten-question acceptance suite.
+
+```sh
+docker compose exec app python -m unittest discover -s tests -v
+docker compose exec app python -m tests.run_questions
+```
+
+The second command updates the acceptance table in this README through its
+bind mount. The live questions require a working Groq API key and available
+model quota.
+
+## Local Python development
+
+### Run the database
 
 Copy `.env.example` to `.env` and set `POSTGRES_PASSWORD` and `MCP_DB_PASSWORD`.
 
@@ -26,7 +126,7 @@ SQL
 E102 should have 8 casual, 8 sick, and 13 earned days left. The seed scripts
 run when Postgres initializes a fresh volume.
 
-## Test the MCP server
+### Test the MCP server
 
 With the seeded database running, install the dependencies and run the stdio tests.
 
@@ -42,7 +142,7 @@ from the repository root with the virtual environment's Python. The server
 reads its database settings from the environment or `.env` and connects as
 `mcp_app`.
 
-## Index the fictional policies
+### Index the fictional policies
 
 From the repository root, with `requirements.txt` installed, run these commands.
 
@@ -57,7 +157,7 @@ embedding model on the first run and uses it locally. Each Markdown file has a
 level-one document title and level-two section headings. The hardware policy
 contains a planted instruction for the later guardrail test.
 
-## Ask a policy question
+### Ask a policy question
 
 Index the policies and set `GROQ_API_KEY` and `LLM_MODEL` in `.env` before running
 the policy lookup.
@@ -70,7 +170,7 @@ Chroma retrieves policy sections. Groq selects the paragraphs that support the
 answer, and the app prints their original text with document and section citations.
 If the retrieved sections do not support an answer, the app says it does not know.
 
-## Use the helpdesk agent
+### Use the helpdesk agent
 
 Start Postgres, index the policies, and configure `GROQ_API_KEY`, `LLM_MODEL`, and
 `GUARD_MODEL` in `.env`. Select a mock login by supplying its employee ID when
@@ -97,7 +197,7 @@ The output guard redacts email addresses, phone numbers, Aadhaar and PAN pattern
 in response text and citations. The fictional public HR and IT helpdesk email
 addresses and the IT helpdesk phone listed in the policies are allow-listed.
 
-## Open the chat interface
+### Open the chat interface
 
 With Postgres running, policies indexed, and the dependencies installed, start
 Streamlit from the repository root.
@@ -126,6 +226,20 @@ generation fails.
 
 Orpheus may require the organization administrator to accept its model terms
 in the Groq console. Edge playback remains available while that is pending.
+
+## Limitations
+
+- Authentication uses a mock login and all employee records and policies are
+  fictional. Real identity verification and production deployment are out of
+  scope.
+- The six policy documents define the available policy knowledge. The agent
+  abstains when their retrieved evidence cannot support the question.
+- The guard model and policy selection require Groq connectivity and quota.
+  Input checks fail closed when the guard model is unavailable.
+- Voice supports recorded English questions. Transcription and synthesis need
+  network access, and Orpheus requires account access to the model. The text
+  response is available even if synthesis fails.
+- Ticket creation and monday.com integration are planned bonus features.
 
 ## Acceptance test results
 
