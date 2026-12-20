@@ -1,5 +1,5 @@
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,7 +16,7 @@ mcp = FastMCP("ResolvAI employee data", log_level="WARNING")
 
 
 @asynccontextmanager
-async def _database() -> AsyncIterator[AsyncConnection[DictRow]]:
+async def _database() -> AsyncGenerator[AsyncConnection[DictRow]]:
     password = os.environ.get("MCP_DB_PASSWORD")
     if not password:
         raise ToolError("MCP_DB_PASSWORD is required to connect to Postgres.")
