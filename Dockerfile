@@ -13,6 +13,7 @@ COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY app/ ./app/
+COPY .streamlit/ ./.streamlit/
 COPY mcp_server/ ./mcp_server/
 COPY policies/ ./policies/
 COPY tests/ ./tests/

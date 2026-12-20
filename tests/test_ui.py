@@ -54,8 +54,8 @@ class ChatInterfaceTests(unittest.TestCase):
         with patch("app.voice.run_voice", new_callable=AsyncMock, return_value=turn) as voice:
             app = AppTest.from_file(str(ui_path)).run(timeout=20)
             app.audio_input[0].upload("question.wav", b"RIFFtest-recording").run()
-            self.assertFalse(app.button[0].disabled)
-            app.button[0].click().run()
+            self.assertFalse(app.button(key="send_recording").disabled)
+            app.button(key="send_recording").click().run()
             self.assertFalse(app.exception)
             self.assertEqual(len(app.chat_message), 2)
             self.assertEqual(app.chat_message[0].caption[0].value, "Voice transcript")
@@ -66,4 +66,24 @@ class ChatInterfaceTests(unittest.TestCase):
             voice.assert_awaited_once_with(b"RIFFtest-recording", "E102")
             app.selectbox[0].set_value("E105").run()
             self.assertEqual(len(app.chat_message), 0)
-            self.assertTrue(app.button[0].disabled)
+            self.assertTrue(app.button(key="send_recording").disabled)
+
+    def test_starter_question_and_new_conversation(self):
+        ui_path = Path(__file__).resolve().parents[1] / "app" / "ui.py"
+        prompt = "How many leave days do I have left?"
+        with patch("app.agent.run_agent", new_callable=AsyncMock,
+                   return_value=AgentAnswer("Casual: 8")) as agent:
+            app = AppTest.from_file(str(ui_path)).run(timeout=20)
+            starter = next(button for button in app.button if button.label == prompt)
+            starter.click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(len(app.chat_message), 2)
+            self.assertIn(prompt, app.chat_message[0].text[0].value)
+            agent.assert_awaited_once_with(prompt, "E102")
+            app.audio_input[0].upload("question.wav", b"RIFFtest-recording").run()
+            self.assertFalse(app.button(key="send_recording").disabled)
+            app.button(key="new_conversation").click().run()
+            self.assertEqual(len(app.chat_message), 0)
+            self.assertTrue(app.button(key="send_recording").disabled)
+            self.assertTrue(any(button.label == prompt for button in app.button))
+            agent.assert_awaited_once_with(prompt, "E102")

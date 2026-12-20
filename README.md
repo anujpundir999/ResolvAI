@@ -249,10 +249,11 @@ Streamlit from the repository root.
 python -m streamlit run app/ui.py --server.address 127.0.0.1
 ```
 
-Open `http://localhost:8501`. Select a fictional employee in the sidebar, then
-ask questions in the chat. Policy citations appear under answers. Switching
-employees clears the previous chat history. The interface uses the same
-`run_agent()` workflow as the command line.
+Open `http://localhost:8501`. Select a fictional employee in the sidebar,
+choose an HR or IT starter question, or type your own question in the chat.
+Policy citations appear under answers. Select **New conversation** or switch
+employees to clear the chat and any unsent recording. The interface uses the
+same `run_agent()` workflow as the command line.
 
 ### Voice questions
 
