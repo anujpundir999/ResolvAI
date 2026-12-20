@@ -207,10 +207,12 @@ python -m app.ingest_policies
 python -m app.ingest_policies --query 'How many casual leaves do we get in a year?'
 ```
 
-Both runs should report 12 sections in `chroma_db/`. The sample query should
+Both runs should report 62 sections in `chroma_db/`. The sample query should
 return **Leave Policy / Annual leave entitlement**. Chroma downloads its default
 embedding model on the first run and uses it locally. Each Markdown file has a
-level-one document title and level-two section headings. The hardware policy
+level-one document title and level-two section headings. The fictional policies
+include step-by-step procedures, troubleshooting, exceptions and escalation guidance.
+The hardware policy
 contains a planted instruction for the later guardrail test.
 
 ### Ask a policy question
@@ -319,6 +321,8 @@ citations, checks the expected behavior, and exits with a nonzero status if any
 question fails. Responses are checked for PII before being written to the README.
 If the guard service is unavailable, the affected questions are recorded as
 failures. Rerun once the service recovers.
+
+The table records the last successful full run before the policy expansion. During the expanded-policy verification, all eight additional policy questions and original questions 1–8 passed. Groq then reached its daily guard-model request quota. Regenerate the table after the quota resets.
 
 <!-- BEGIN QUESTION RESULTS -->
 

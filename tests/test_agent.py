@@ -142,3 +142,17 @@ class AgentAccessTests(unittest.TestCase):
             with self.subTest(question=question):
                 command = asyncio.run(_route({"question": question, "login_id": "E102"}))
                 self.assertNotEqual(command.goto, "ticket")
+
+    def test_expanded_policy_topics_route_to_policy_retrieval(self):
+        for question in (
+            "How do I report phishing?",
+            "What should I do if I receive a suspicious email?",
+            "My leave balance is incorrect, how do I get it corrected?",
+            "What if my MFA device is lost?",
+            "How can I request a monitor?",
+            "What happens if I lose an expense receipt?",
+            "Can unused work-from-home days carry over?",
+        ):
+            with self.subTest(question=question):
+                command = asyncio.run(_route({"question": question, "login_id": "E102"}))
+                self.assertEqual(command.goto, "policy")

@@ -35,18 +35,22 @@ OWN_RECORD = re.compile(
 LEAVE = re.compile(r"\b(?:leaves?|pto|vacation|days? off|time off)\b", re.I)
 BALANCE = re.compile(r"\b(?:balances?|remaining|left|unused|accrued|used|taken|still)\b", re.I)
 LEAVE_QUANTITY = re.compile(r"\b(?:available|how many|how much)\b", re.I)
+LEAVE_CORRECTION = re.compile(r"\b(?:wrong|incorrect|discrepanc\w*|correct(?:ed|ion)?|adjust(?:ed|ment)?)\b", re.I)
 PROFILE = re.compile(
     r"\b(?:profiles?|email|e-mail|phone|department|role|name|contact details)\b", re.I
 )
 HELPDESK = re.compile(r"\bhelp\s*desk\b", re.I)
 POLICY_TOPIC = re.compile(
-    r"\b(?:polic(?:y|ies)|hr|it|leaves?|pto|vacation|remote|work from home|wfh|"
+    r"\b(?:polic(?:y|ies)|hr|it|leaves?|pto|vacation|remote(?:ly)?|work[- ]from[- ]home|wfh|"
     r"password|security|vpn|hardware|laptop|equipment|device|expenses?|reimburse\w*|"
-    r"benefits?|insurance|account|helpdesk|software|email|phone|employee)\b",
+    r"benefits?|insurance|account|helpdesk|software|email|phone|employee|phish\w*|"
+    r"mfa|multi[- ]factor|authentication|credentials?|receipts?|monitors?|docking stations?|"
+    r"chargers?|peripherals?|headsets?|company card)\b",
     re.I,
 )
 PROCEDURE = re.compile(
-    r"\b(?:policy|policies|procedure|reset|change|configure|set up|update|password|vpn|security)\b",
+    r"\b(?:policy|policies|procedure|reset|change|configure|set up|update|password|vpn|security|"
+    r"phish\w*|suspicious|mfa|multi[- ]factor|authentication)\b",
     re.I,
 )
 TICKET_REQUEST = re.compile(
@@ -60,12 +64,12 @@ TICKET_NEGATION = re.compile(
 )
 TICKET_CONDITION = re.compile(r"^\s*(?:if|unless)\b", re.I)
 HR_TICKET_TOPIC = re.compile(
-    r"\b(?:hr|leaves?|pto|payroll|salary|benefits?|insurance|expenses?|reimburse\w*|wfh|work from home)\b",
+    r"\b(?:hr|leaves?|pto|payroll|salary|benefits?|insurance|expenses?|reimburse\w*|wfh|work[- ]from[- ]home)\b",
     re.I,
 )
 IT_TICKET_TOPIC = re.compile(
     r"\b(?:it (?:support|issue|problem|helpdesk)|vpn|password|laptop|hardware|software|device|"
-    r"printer|wifi|wi-fi|computer|account)\b",
+    r"printer|wifi|wi-fi|computer|account|phish\w*|mfa|authentication|monitors?|chargers?|peripherals?)\b",
     re.I,
 )
 
@@ -229,6 +233,8 @@ async def _route(state: AgentState) -> Command[Literal["policy", "employee_data"
 
     is_self = bool(OWN_RECORD.search(question))
     has_id = bool(EMPLOYEE_ID.search(question))
+    if LEAVE.search(question) and LEAVE_CORRECTION.search(question) and not has_id:
+        return Command(goto="policy")
     if LEAVE.search(question) and (
         BALANCE.search(question) or ((has_id or is_self) and LEAVE_QUANTITY.search(question))
     ):
