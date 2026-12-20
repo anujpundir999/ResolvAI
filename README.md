@@ -2,7 +2,7 @@
 
 ResolvAI answers questions about fictional company policies and employee records
 through a text and voice helpdesk. It uses Python 3.11, LangGraph, Groq, ChromaDB,
-Postgres, the MCP SDK, and Streamlit.
+Postgres, the MCP SDK, FastAPI, and React.
 
 ## Quick start with Docker Compose
 
@@ -15,15 +15,15 @@ cp .env.example .env
 docker compose up
 ```
 
-Open <http://localhost:8501> once Streamlit starts. Compose builds the Python
-app, initializes Postgres with fictional records, and waits for the database to
+Open <http://localhost:8501> once the app starts. Compose builds the React
+frontend and Python API, initializes Postgres with fictional records, and waits for the database to
 be healthy before starting the app. Startup indexes all six policies into
 ChromaDB and downloads its local embedding model on the first run. Allow some
 time for the initial build and model download.
 
-Select a demo employee in the sidebar. E102 is an employee and E105 has the HR
-role. Ask a question in the chat or record a voice question and select **Send
-recording**. The answer includes citations when policy evidence is available.
+Select a demo employee in the chat header. E102 is an employee and E105 has the
+HR role. Type a question or choose **Voice** to record one, stop the recording,
+and select **Send**. The answer includes citations when policy evidence is available.
 
 For detached operation, use `docker compose up -d`. Check readiness with
 `docker compose ps` and view app logs with `docker compose logs app`.
@@ -35,8 +35,8 @@ changing code or policies to rebuild the app image.
 
 ```mermaid
 flowchart TD
-    UI[Streamlit mock login and chat] --> Text[Text question]
-    UI --> Audio[Voice recording]
+    UI[React mock login and chat] --> Text[FastAPI text endpoint]
+    UI --> Audio[FastAPI voice endpoint]
     Audio --> STT[Groq Whisper]
     STT --> IDs[Normalize spoken employee IDs]
     Text --> Agent
@@ -242,24 +242,29 @@ addresses and the IT helpdesk phone listed in the policies are allow-listed.
 
 ### Open the chat interface
 
-With Postgres running, policies indexed, and the dependencies installed, start
-Streamlit from the repository root.
+With Postgres running, policies indexed, and the Python dependencies installed,
+build the frontend using Node.js 22 and start the API from the repository root.
 
 ```sh
-python -m streamlit run app/ui.py --server.address 127.0.0.1
+cd frontend
+npm ci
+npm run build
+cd ..
+python -m uvicorn app.api:app --host 127.0.0.1 --port 8501
 ```
 
-Open `http://localhost:8501`. Select a fictional employee in the sidebar,
-choose an HR or IT starter question, or type your own question in the chat.
-Policy citations appear under answers. Select **New conversation** or switch
-employees to clear the chat and any unsent recording. The interface uses the
-same `run_agent()` workflow as the command line.
+Open `http://localhost:8501`. Select an employee in the chat header, choose a
+starter question or type your own. Policy citations appear under answers.
+Select the **New conversation** icon or switch employees to clear the chat and
+any unsent recording. The interface uses the same `run_agent()` workflow as
+the command line. For frontend development, run `npm run dev` inside
+`frontend/` with the API running on port 8501.
 
 ### Voice questions
 
 Configure `STT_MODEL`, `TTS_PROVIDER`, `TTS_MODEL`, `TTS_VOICE`, and
-`EDGE_TTS_VOICE` in `.env` using `.env.example`. In the chat, record a voice
-question and click **Send recording**. The normalized transcript, full answer,
+`EDGE_TTS_VOICE` in `.env` using `.env.example`. In the chat, select **Voice**,
+record a question, stop recording, and select **Send**. The normalized transcript, full answer,
 cited sources, and short spoken reply appear in the conversation.
 
 Whisper transcribes recordings, and the existing `run_agent()` handles the

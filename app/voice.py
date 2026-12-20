@@ -14,6 +14,12 @@ from app.pii import redact_pii
 
 MAX_AUDIO_BYTES = 25_000_000
 MAX_SPEECH_CHARACTERS = 200
+AUDIO_EXTENSIONS = {
+    "audio/wav": "wav",
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "audio/mp4": "mp4",
+}
 DIGIT_WORDS = {
     "zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3",
     "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
@@ -73,9 +79,12 @@ def short_spoken_answer(text: str) -> str:
     return short.strip()
 
 
-async def transcribe(audio: bytes) -> str:
+async def transcribe(audio: bytes, *, mime_type: str = "audio/wav") -> str:
     if not audio or len(audio) > MAX_AUDIO_BYTES:
         raise VoiceError("Record a question shorter than 25 MB and try again.")
+    mime_type = mime_type.split(";", 1)[0].strip().lower()
+    if mime_type not in AUDIO_EXTENSIONS:
+        raise VoiceError("This recording format is unsupported. Try recording again.")
     model = os.environ.get("STT_MODEL")
     if not model or not os.environ.get("GROQ_API_KEY"):
         raise VoiceError("Configure STT_MODEL and GROQ_API_KEY to record questions.")
@@ -84,7 +93,7 @@ async def transcribe(audio: bytes) -> str:
         async with AsyncGroq(timeout=30.0, max_retries=0) as client:
             response = await client.audio.transcriptions.create(
                 model=model,
-                file=("recording.wav", audio, "audio/wav"),
+                file=(f"recording.{AUDIO_EXTENSIONS[mime_type]}", audio, mime_type),
                 language="en",
                 prompt="HR and IT helpdesk questions. Employee IDs are the letter E followed by three digits.",
                 response_format="json",
@@ -149,9 +158,9 @@ async def synthesize(text: str) -> SpeechAudio:
         raise VoiceError("Speech playback is unavailable. The text answer is still available.") from error
 
 
-async def run_voice(audio: bytes, employee_id: str) -> VoiceTurn:
+async def run_voice(audio: bytes, employee_id: str, *, mime_type: str = "audio/wav") -> VoiceTurn:
     load_dotenv(PROJECT_ROOT / ".env")
-    question = await transcribe(audio)
+    question = await transcribe(audio, mime_type=mime_type)
     answer = await run_agent(question, employee_id)
     try:
         speech = await synthesize(answer.text)

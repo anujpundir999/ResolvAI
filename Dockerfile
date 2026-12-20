@@ -1,3 +1,10 @@
+FROM node:22-alpine AS frontend-build
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
 FROM python:3.11-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -13,6 +20,7 @@ COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY app/ ./app/
+COPY --from=frontend-build /frontend/dist ./frontend/dist
 COPY .streamlit/ ./.streamlit/
 COPY mcp_server/ ./mcp_server/
 COPY policies/ ./policies/
@@ -22,6 +30,6 @@ COPY README.md ./
 EXPOSE 8501
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=180s --retries=3 \
-    CMD python -c "from urllib.request import urlopen; urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)"
+    CMD python -c "from urllib.request import urlopen; urlopen('http://127.0.0.1:8501/api/health', timeout=3)"
 
-CMD ["sh", "-c", "python -m app.ingest_policies && exec python -m streamlit run app/ui.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true --browser.gatherUsageStats=false"]
+CMD ["sh", "-c", "python -m app.ingest_policies && exec python -m uvicorn app.api:app --host 0.0.0.0 --port 8501"]
