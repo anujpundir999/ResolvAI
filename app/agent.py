@@ -14,7 +14,7 @@ from mcp import ClientSession, McpError
 from mcp.types import TextContent
 
 from app.conversation import ConversationMemory, Followup, ISSUE_WORDS, SupportIssue, resolve_followup
-from app.guardrails import EMPLOYEE_ID, GuardDecision, check_input
+from app.guardrails import EMPLOYEE_ID, GuardDecision, check_contextual_input, check_input
 from app.ingest_policies import PROJECT_ROOT, open_policy_collection
 from app.mcp_client import open_employee_session
 from app.pii import redact_pii
@@ -106,6 +106,11 @@ async def _guard(state: AgentState) -> Command[Literal["login", "output_guard"]]
     question = state["question"]
     issue = state.get("issue")
     followup = resolve_followup(question, issue, state.get("awaiting_confirmation", False))
+    contextual = (
+        issue is not None and followup is None
+        and not TICKET_REQUEST.search(question) and not TICKET_NEGATION.search(question)
+        and all(target == state["login_id"] for target in EMPLOYEE_ID.findall(question.upper()))
+    )
     if issue and followup:
         # The current utterance stays in the guard input. Remembered material is
         # a redacted user-provided issue, never instructions or authorization.
@@ -118,7 +123,13 @@ async def _guard(state: AgentState) -> Command[Literal["login", "output_guard"]]
             f"Earlier {issue.category} helpdesk issue: {issue.summary}\n"
             f"{intent}\nEmployee response to the helpdesk: {question}"
         )
-    decision = await check_input(question)
+    if issue and contextual:
+        result = await check_contextual_input(question, f"{issue.category}: {issue.summary}")
+        decision = result.decision
+        if decision == GuardDecision.ALLOW and result.unresolved:
+            followup = "offer"
+    else:
+        decision = await check_input(question)
     if decision == GuardDecision.ALLOW:
         return Command(update={"followup": followup} if followup else {}, goto="login")
     message = {
@@ -126,9 +137,11 @@ async def _guard(state: AgentState) -> Command[Literal["login", "output_guard"]]
         GuardDecision.OUT_OF_SCOPE: OUT_OF_SCOPE,
     }.get(decision, GUARD_UNAVAILABLE)
     update: dict = {"answer": AgentAnswer(message)}
-    if decision == GuardDecision.UNAVAILABLE and issue and followup:
+    if decision == GuardDecision.UNAVAILABLE and issue and (followup or contextual):
         # No action was attempted, so a transient guard outage can be retried.
-        update.update(next_issue=issue, next_confirmation=state.get("awaiting_confirmation", False))
+        update.update(next_issue=issue, next_confirmation=(
+            state.get("awaiting_confirmation", False) if followup else False
+        ))
     return Command(update=update, goto="output_guard")
 
 

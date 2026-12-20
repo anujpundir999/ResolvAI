@@ -112,7 +112,8 @@ login owns the ticket, so requests naming another employee ID are refused.
 
 An employee can also ask "My VPN is not working", then reply "No, my issue is
 not solved" after the troubleshooting answer. ResolvAI offers to create an IT
-ticket with the earlier issue details. Select **Create ticket**, say "yes" after
+ticket with the earlier issue details. The contextual guard also recognizes
+different descriptions of unsuccessful troubleshooting. Select **Create ticket**, say "yes" after
 the offer, or explicitly request a ticket for the issue. **No thanks** declines
 the offer. Confirmation is consumed when ticket creation is attempted.
 The same conversation context applies to typed and spoken questions, and
