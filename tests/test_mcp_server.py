@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from dotenv import load_dotenv
 from mcp.types import TextContent
@@ -66,6 +67,7 @@ class MCPServerTests(unittest.IsolatedAsyncioTestCase):
                         [f"Error executing tool {tool_name}: Employee not found."],
                     )
 
+    @patch.dict("os.environ", {"MONDAY_API_TOKEN": ""})
     async def test_create_ticket_redacts_and_persists(self):
         load_dotenv()
         async with open_employee_session() as session:

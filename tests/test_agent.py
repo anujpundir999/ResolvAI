@@ -106,6 +106,14 @@ class AgentAccessTests(unittest.TestCase):
                 self.assertEqual(answer.text, TICKET_ACCESS_DENIED)
                 self.assertEqual(calls, [call("get_employee_profile", {"employee_id": login})])
 
+    def test_monday_ticket_reference_survives_output_redaction(self):
+        answer, _ = asyncio.run(self.ask(
+            "Create an IT ticket for my laptop.", "E102", "employee",
+            tool_data={"id": 12345678901, "employee_id": "E102", "category": "IT",
+                       "status": "open", "summary": "my laptop", "provider": "monday.com"},
+        ))
+        self.assertIn("#M12345678901 created for E102 in monday.com", answer.text)
+
     def test_ticket_without_issue_or_category_requests_details(self):
         for question in ("Create an IT ticket.", "Create a ticket for my problem."):
             with self.subTest(question=question):

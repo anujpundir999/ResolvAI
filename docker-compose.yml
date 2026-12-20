@@ -32,6 +32,8 @@ services:
       TTS_MODEL: ${TTS_MODEL:-}
       TTS_VOICE: ${TTS_VOICE:-}
       EDGE_TTS_VOICE: ${EDGE_TTS_VOICE:-}
+      MONDAY_API_TOKEN: ${MONDAY_API_TOKEN:-}
+      MONDAY_BOARD_ID: ${MONDAY_BOARD_ID:-}
       POSTGRES_DB: ${POSTGRES_DB:-helpdesk}
       MCP_DB_PASSWORD: ${MCP_DB_PASSWORD:?set MCP_DB_PASSWORD in .env}
       MCP_DB_HOST: db

@@ -61,6 +61,7 @@ flowchart TD
     Ticket -->|Invalid request| Output
     Login <--> MCP
     MCP <--> DB[(Postgres)]
+    MCP -->|Ticket with API token| Monday[monday.com board]
     MCP --> Output
     Output --> Answer[Full text and citations]
     Answer --> UI
@@ -86,9 +87,9 @@ flowchart TD
   Aadhaar and PAN patterns while preserving fictional public helpdesk contacts.
 - Voice and text share `run_agent()`. The voice path normalizes spoken employee
   IDs and synthesizes a short, redacted version of the response.
-- Explicit ticket requests create local HR or IT tickets under the verified
-  login. The ticket summary is redacted before storage, and the response
-  confirms the ticket number returned by MCP.
+- Explicit ticket requests create HR or IT tickets under the verified login.
+  The ticket summary is redacted before storage or transmission. With monday.com
+  configured, MCP creates a board item through its GraphQL API.
 
 ## Create a support ticket
 
@@ -100,10 +101,30 @@ an IT support ticket." Or use the command line in Docker.
 docker compose exec app python -m app.agent --employee E102 'Create an HR ticket for my incorrect leave balance.'
 ```
 
-The agent creates a record in the Postgres `tickets` table with status `open`
+By default, the agent creates a record in the Postgres `tickets` table with status `open`
 and returns its ticket number. It infers HR or IT from recognizable issue
 types when the category is omitted, and asks for missing details. The verified
 login owns the ticket, so requests naming another employee ID are refused.
+
+### Optional monday.com integration
+
+Create a board with a **Category** dropdown (labels `HR` and `IT`), an
+**Employee ID** text column, and a **Status** status column with the label
+`Open`. The ticket summary becomes the item name. Obtain a personal API token
+from the [monday.com Developer Center](https://developer.monday.com/api-reference/docs/authentication)
+and set these in `.env`:
+
+```dotenv
+MONDAY_API_TOKEN=your-token
+MONDAY_BOARD_ID=your-board-id
+```
+
+Restart the app with `docker compose up -d --build`. With a token, MCP resolves
+the board's column IDs and creates a monday.com item. The agent shows the
+returned item ID with an `M` prefix to preserve it through phone-number
+redaction. With an empty token, tickets are stored locally instead.
+If monday.com creation cannot be confirmed, the agent asks the employee to
+check with the helpdesk before retrying to avoid duplicate tickets.
 
 ## Run the tests in Docker
 
@@ -261,7 +282,9 @@ in the Groq console. Edge playback remains available while that is pending.
 - Voice supports recorded English questions. Transcription and synthesis need
   network access, and Orpheus requires account access to the model. The text
   response is available even if synthesis fails.
-- Tickets are stored locally in Postgres. monday.com integration is planned.
+- The monday.com integration creates tickets and requires a reachable board
+  with the configured column types and labels. Ticket status management is
+  handled in the board directly.
 
 ## Acceptance test results
 

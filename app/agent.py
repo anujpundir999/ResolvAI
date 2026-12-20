@@ -271,8 +271,11 @@ async def _create_ticket(state: AgentState, runtime: Runtime[AgentContext]) -> d
     ):
         return {"answer": AgentAnswer(TICKET_UNCONFIRMED)}
 
+    # A prefix preserves long monday.com item IDs through the phone-number redactor.
+    reference = f"M{ticket['id']}" if ticket.get("provider") == "monday.com" else ticket["id"]
+    location = " in monday.com" if ticket.get("provider") == "monday.com" else ""
     return {"answer": AgentAnswer(
-        f"{category} support ticket #{ticket['id']} created for {login_id}.\n"
+        f"{category} support ticket #{reference} created for {login_id}{location}.\n"
         f"- Status: {ticket['status']}\n- Summary: {summary}"
     )}
 
