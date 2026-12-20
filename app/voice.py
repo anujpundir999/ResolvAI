@@ -9,6 +9,7 @@ from dotenv import load_dotenv
 from groq import AsyncGroq, GroqError
 
 from app.agent import AgentAnswer, run_agent
+from app.conversation import ConversationMemory
 from app.ingest_policies import PROJECT_ROOT
 from app.pii import redact_pii
 
@@ -158,10 +159,13 @@ async def synthesize(text: str) -> SpeechAudio:
         raise VoiceError("Speech playback is unavailable. The text answer is still available.") from error
 
 
-async def run_voice(audio: bytes, employee_id: str, *, mime_type: str = "audio/wav") -> VoiceTurn:
+async def run_voice(
+    audio: bytes, employee_id: str, *, mime_type: str = "audio/wav",
+    conversation: ConversationMemory | None = None,
+) -> VoiceTurn:
     load_dotenv(PROJECT_ROOT / ".env")
     question = await transcribe(audio, mime_type=mime_type)
-    answer = await run_agent(question, employee_id)
+    answer = await run_agent(question, employee_id, conversation=conversation)
     try:
         speech = await synthesize(answer.text)
     except VoiceError:

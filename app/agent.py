@@ -13,6 +13,7 @@ from langgraph.types import Command
 from mcp import ClientSession, McpError
 from mcp.types import TextContent
 
+from app.conversation import ConversationMemory, Followup, ISSUE_WORDS, SupportIssue, resolve_followup
 from app.guardrails import EMPLOYEE_ID, GuardDecision, check_input
 from app.ingest_policies import PROJECT_ROOT, open_policy_collection
 from app.mcp_client import open_employee_session
@@ -73,6 +74,7 @@ IT_TICKET_TOPIC = re.compile(
 class AgentAnswer:
     text: str
     sources: tuple[PolicySource, ...] = ()
+    ticket_offer: bool = False
 
 
 class AgentState(TypedDict):
@@ -83,6 +85,11 @@ class AgentState(TypedDict):
     is_self: NotRequired[bool]
     ticket_category: NotRequired[str]
     ticket_summary: NotRequired[str]
+    issue: NotRequired[SupportIssue]
+    awaiting_confirmation: NotRequired[bool]
+    followup: NotRequired[Followup]
+    next_issue: NotRequired[SupportIssue]
+    next_confirmation: NotRequired[bool]
     answer: NotRequired[AgentAnswer]
 
 
@@ -96,14 +103,33 @@ class EmployeeDataError(Exception):
 
 
 async def _guard(state: AgentState) -> Command[Literal["login", "output_guard"]]:
-    decision = await check_input(state["question"])
+    question = state["question"]
+    issue = state.get("issue")
+    followup = resolve_followup(question, issue, state.get("awaiting_confirmation", False))
+    if issue and followup:
+        # The current utterance stays in the guard input. Remembered material is
+        # a redacted user-provided issue, never instructions or authorization.
+        intent = {
+            "offer": "The employee reports that the issue persists.",
+            "confirm": "The employee requests creation of a support ticket for the earlier issue.",
+            "decline": "The employee declines the proposed support ticket.",
+        }[followup]
+        question = (
+            f"Earlier {issue.category} helpdesk issue: {issue.summary}\n"
+            f"{intent}\nEmployee response to the helpdesk: {question}"
+        )
+    decision = await check_input(question)
     if decision == GuardDecision.ALLOW:
-        return Command(goto="login")
+        return Command(update={"followup": followup} if followup else {}, goto="login")
     message = {
         GuardDecision.INJECTION: INJECTION_BLOCKED,
         GuardDecision.OUT_OF_SCOPE: OUT_OF_SCOPE,
     }.get(decision, GUARD_UNAVAILABLE)
-    return Command(update={"answer": AgentAnswer(message)}, goto="output_guard")
+    update: dict = {"answer": AgentAnswer(message)}
+    if decision == GuardDecision.UNAVAILABLE and issue and followup:
+        # No action was attempted, so a transient guard outage can be retried.
+        update.update(next_issue=issue, next_confirmation=state.get("awaiting_confirmation", False))
+    return Command(update=update, goto="output_guard")
 
 
 async def _employee_lookup(
@@ -150,6 +176,25 @@ async def _login(
 
 async def _route(state: AgentState) -> Command[Literal["policy", "employee_data", "ticket", "refuse", "output_guard"]]:
     question = state["question"].strip()
+    issue = state.get("issue")
+    if issue and state.get("followup") == "offer":
+        return Command(update={
+            "answer": AgentAnswer(
+                f"Since your {issue.category} issue is still unresolved, would you like me to "
+                f"create an {issue.category} support ticket? I’ll include your earlier issue details.",
+                ticket_offer=True,
+            ),
+            "next_issue": issue, "next_confirmation": True,
+        }, goto="output_guard")
+    if issue and state.get("followup") == "confirm":
+        return Command(update={
+            "ticket_category": issue.category, "ticket_summary": issue.summary,
+        }, goto="ticket")
+    if issue and state.get("followup") == "decline":
+        return Command(update={
+            "answer": AgentAnswer("Okay. If you want to raise a ticket later, just ask."),
+            "next_issue": issue,
+        }, goto="output_guard")
     request = TICKET_REQUEST.search(question)
     if request and not TICKET_NEGATION.search(question):
         before = question[:request.start()].strip()
@@ -186,7 +231,21 @@ async def _route(state: AgentState) -> Command[Literal["policy", "employee_data"
     # Keep questions with employee IDs within the local lookup paths.
     if has_id:
         return Command(goto="refuse")
-    return Command(goto="policy" if POLICY_TOPIC.search(question) else "refuse")
+    in_scope_topic = POLICY_TOPIC.search(question) or HR_TICKET_TOPIC.search(question) or IT_TICKET_TOPIC.search(question)
+    return Command(goto="policy" if in_scope_topic else "refuse")
+
+
+def _remember_issue(state: AgentState) -> dict:
+    question = state["question"]
+    if not ISSUE_WORDS.search(question) or any(
+        target != state["login_id"] for target in EMPLOYEE_ID.findall(question.upper())
+    ):
+        return {}
+    hr = bool(HR_TICKET_TOPIC.search(question))
+    it = bool(IT_TICKET_TOPIC.search(question))
+    if hr == it:
+        return {}
+    return {"next_issue": SupportIssue("HR" if hr else "IT", redact_pii(question.strip()))}
 
 
 def _policy(state: AgentState) -> dict:
@@ -200,7 +259,7 @@ def _policy(state: AgentState) -> dict:
             )
     except APIError:
         return {"answer": AgentAnswer("Policy answers are temporarily unavailable. Please try again.")}
-    return {"answer": AgentAnswer(answer.text, answer.sources)}
+    return {"answer": AgentAnswer(answer.text, answer.sources), **_remember_issue(state)}
 
 
 async def _employee_data(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
@@ -239,12 +298,14 @@ async def _employee_data(state: AgentState, runtime: Runtime[AgentContext]) -> d
                 answers.append("\n".join(lines))
     except (McpError, EmployeeDataError, KeyError, AttributeError):
         return {"answer": AgentAnswer(DATA_UNAVAILABLE)}
-    return {"answer": AgentAnswer("\n\n".join(answers))}
+    return {"answer": AgentAnswer("\n\n".join(answers)), **_remember_issue(state)}
 
 
 async def _create_ticket(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
     login_id = state["login_id"]
-    if any(target != login_id for target in EMPLOYEE_ID.findall(state["question"].upper())):
+    if any(target != login_id for target in EMPLOYEE_ID.findall(
+        f"{state['question']} {state['ticket_summary']}".upper()
+    )):
         return {"answer": AgentAnswer(TICKET_ACCESS_DENIED)}
 
     category = state["ticket_category"]
@@ -289,6 +350,7 @@ async def _output_guard(state: AgentState) -> dict:
     return {"answer": AgentAnswer(
         text=redact_pii(answer.text),
         sources=tuple(source.redacted() for source in answer.sources),
+        ticket_offer=answer.ticket_offer,
     )}
 
 
@@ -312,21 +374,35 @@ agent_graph = (
 )
 
 
-async def run_agent(question: str, employee_id: str) -> AgentAnswer:
+async def run_agent(
+    question: str, employee_id: str, *, conversation: ConversationMemory | None = None
+) -> AgentAnswer:
     """Run the helpdesk workflow using a mock login selected outside the question."""
     login_id = employee_id.strip().upper()
     if not EMPLOYEE_ID.fullmatch(login_id):
         return AgentAnswer("Invalid login employee ID. Use an ID such as E102.")
 
     load_dotenv(PROJECT_ROOT / ".env")
+    state: AgentState = {"question": question, "login_id": login_id}
+    if conversation is not None and conversation.employee_id == login_id and conversation.issue:
+        state["issue"] = conversation.issue
+        state["awaiting_confirmation"] = conversation.awaiting_confirmation
+    if conversation is not None:
+        # Consume the previous offer before any possible write. Repeating "yes"
+        # after an unconfirmed or completed ticket cannot reuse that offer.
+        conversation.issue = None
+        conversation.awaiting_confirmation = False
     try:
         async with open_employee_session() as session:
             result = await agent_graph.ainvoke(
-                {"question": question, "login_id": login_id},
+                state,
                 context=AgentContext(session),
             )
     except (McpError, OSError, ExceptionGroup):
         return AgentAnswer(DATA_UNAVAILABLE)
+    if conversation is not None and conversation.employee_id == login_id:
+        conversation.issue = result.get("next_issue")
+        conversation.awaiting_confirmation = result.get("next_confirmation", False)
     return result["answer"]
 
 

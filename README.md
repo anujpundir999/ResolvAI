@@ -90,6 +90,10 @@ flowchart TD
 - Explicit ticket requests create HR or IT tickets under the verified login.
   The ticket summary is redacted before storage or transmission. With monday.com
   configured, MCP creates a board item through its GraphQL API.
+- The React chat keeps short-lived, redacted support-issue context on the
+  server, separately for each conversation and selected employee. A user who
+  reports that troubleshooting failed can confirm or decline a ticket offer.
+  New conversations and employee changes start with fresh context.
 
 ## Create a support ticket
 
@@ -105,6 +109,14 @@ By default, the agent creates a record in the Postgres `tickets` table with stat
 and returns its ticket number. It infers HR or IT from recognizable issue
 types when the category is omitted, and asks for missing details. The verified
 login owns the ticket, so requests naming another employee ID are refused.
+
+An employee can also ask "My VPN is not working", then reply "No, my issue is
+not solved" after the troubleshooting answer. ResolvAI offers to create an IT
+ticket with the earlier issue details. Select **Create ticket**, say "yes" after
+the offer, or explicitly request a ticket for the issue. **No thanks** declines
+the offer. Confirmation is consumed when ticket creation is attempted.
+The same conversation context applies to typed and spoken questions, and
+expires after one hour of inactivity or an app restart.
 
 ### Optional monday.com integration
 

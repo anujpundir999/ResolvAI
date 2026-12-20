@@ -1,10 +1,12 @@
 import unittest
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
 from app.agent import AgentAnswer
 from app.api import app
+from app.conversation import SupportIssue
 from app.policy_rag import PolicySource
 from app.voice import SpeechAudio, VoiceTurn
 
@@ -23,7 +25,7 @@ class APITests(unittest.TestCase):
                 "employee_id": "E105", "question": "Contact employee@example.com."
             })
         self.assertEqual(response.status_code, 200)
-        agent.assert_awaited_once_with("Contact employee@example.com.", "E105")
+        agent.assert_awaited_once_with("Contact employee@example.com.", "E105", conversation=None)
         self.assertEqual(response.json(), {
             "question": "Contact [REDACTED_EMAIL].",
             "answer": {
@@ -44,12 +46,49 @@ class APITests(unittest.TestCase):
                 content=b"webm-data", headers={"Content-Type": "audio/webm;codecs=opus"},
             )
         self.assertEqual(response.status_code, 200)
-        voice.assert_awaited_once_with(b"webm-data", "E102", mime_type="audio/webm")
+        voice.assert_awaited_once_with(b"webm-data", "E102", mime_type="audio/webm", conversation=None)
         self.assertEqual(response.json()["question"], turn.transcript)
         self.assertEqual(response.json()["answer"]["text"], "Casual: 8")
         self.assertEqual(response.json()["speech"], {
             "data": "bXAzLWRhdGE=", "mime_type": "audio/mpeg", "provider": "edge",
         })
+
+    def test_text_and_voice_share_only_the_selected_conversation(self):
+        conversation_id = str(uuid4())
+
+        async def remember(question, employee_id, *, conversation):
+            conversation.issue = SupportIssue("IT", "My VPN is not working")
+            return AgentAnswer("Try the VPN steps.")
+
+        async def continue_voice(audio, employee_id, *, mime_type, conversation):
+            self.assertEqual(conversation.issue, SupportIssue("IT", "My VPN is not working"))
+            return VoiceTurn("Still not working", AgentAnswer("Create a ticket?", ticket_offer=True), None)
+
+        with (
+            patch("app.api.run_agent", side_effect=remember) as agent,
+            patch("app.api.run_voice", side_effect=continue_voice),
+        ):
+            response = self.client.post("/api/chat", json={
+                "employee_id": "E102", "question": "My VPN is not working",
+                "conversation_id": conversation_id,
+            })
+            self.assertEqual(response.status_code, 200)
+            first_memory = agent.await_args.kwargs["conversation"]
+            response = self.client.post(
+                f"/api/voice?employee_id=E102&conversation_id={conversation_id}",
+                content=b"webm-data", headers={"Content-Type": "audio/webm"},
+            )
+            self.assertTrue(response.json()["answer"]["ticket_offer"])
+            self.client.post("/api/chat", json={
+                "employee_id": "E105", "question": "My VPN is not working",
+                "conversation_id": conversation_id,
+            })
+            self.assertIsNot(agent.await_args.kwargs["conversation"], first_memory)
+            self.client.post("/api/chat", json={
+                "employee_id": "E102", "question": "My VPN is not working",
+                "conversation_id": str(uuid4()),
+            })
+            self.assertIsNot(agent.await_args.kwargs["conversation"], first_memory)
 
     def test_invalid_login_and_audio_are_rejected(self):
         with (

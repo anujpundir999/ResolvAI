@@ -85,7 +85,7 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(turn.transcript, expected)
         self.assertEqual(turn.answer, answer)
         self.assertEqual(turn.speech, speech)
-        agent.assert_awaited_once_with(expected, "E102")
+        agent.assert_awaited_once_with(expected, "E102", conversation=None)
         tts.assert_awaited_once_with(answer.text)
 
     def test_tts_failure_preserves_answer(self):
@@ -97,6 +97,6 @@ class VoiceTests(unittest.TestCase):
             patch("app.voice.synthesize", new_callable=AsyncMock, side_effect=VoiceError("No speech")),
         ):
             turn = asyncio.run(run_voice(b"test-wav", "E102"))
-        agent.assert_awaited_once_with(transcript, "E102")
+        agent.assert_awaited_once_with(transcript, "E102", conversation=None)
         self.assertIsNone(turn.speech)
         self.assertEqual(turn.answer, answer)

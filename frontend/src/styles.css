@@ -190,6 +190,22 @@ h1 { margin: 0; font-size: 19px; line-height: 24px; font-weight: 600; letter-spa
 .message-meta:last-child { margin-top: 6px; }
 .ticket-bubble { border-left: 2px solid var(--accent); }
 .ticket-label { color: var(--accent); font-weight: 600; margin-bottom: 8px; }
+.ticket-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ticket-actions button {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  font-size: 13px;
+  font-weight: 500;
+}
+.ticket-actions button:first-child {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+}
+.ticket-actions button:disabled { opacity: 0.55; }
+.ticket-actions button:hover:not(:disabled) { border-color: var(--accent); }
 .reply-audio { display: block; margin-top: 8px; width: min(100%, 300px); height: 44px; }
 
 .composer-area { padding: 12px 16px 12px; background: var(--paper); }

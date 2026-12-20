@@ -20,7 +20,7 @@ function Avatar({ user = false }) {
   );
 }
 
-function Message({ message }) {
+function Message({ message, onConfirm, onDecline, busy }) {
   const user = message.role === "user";
   const ticket = !user && /^(HR|IT) support ticket #\S+ created for /.test(message.text);
   return (
@@ -42,6 +42,12 @@ function Message({ message }) {
               ))}
             </div>
           )}
+          {message.ticketOffer && onConfirm && (
+            <div className="ticket-actions">
+              <button type="button" disabled={busy} onClick={onConfirm}>Create ticket</button>
+              <button type="button" disabled={busy} onClick={onDecline}>No thanks</button>
+            </div>
+          )}
         </div>
         {message.speech && (
           <audio className="reply-audio" controls autoPlay preload="metadata"
@@ -56,9 +62,9 @@ function Message({ message }) {
   );
 }
 
-async function requestAnswer(employee, question, recorded) {
+async function requestAnswer(employee, question, recorded, conversationId) {
   const response = recorded
-    ? await fetch(`/api/voice?employee_id=${encodeURIComponent(employee)}`, {
+    ? await fetch(`/api/voice?employee_id=${encodeURIComponent(employee)}&conversation_id=${encodeURIComponent(conversationId)}`, {
         method: "POST",
         headers: { "Content-Type": recorded.blob.type },
         body: recorded.blob,
@@ -66,7 +72,7 @@ async function requestAnswer(employee, question, recorded) {
     : await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ employee_id: employee, question }),
+        body: JSON.stringify({ employee_id: employee, question, conversation_id: conversationId }),
       });
   const result = await response.json();
   if (!response.ok) {
@@ -95,6 +101,7 @@ export default function App() {
   const nextId = useRef(0);
   const inputRef = useRef(null);
   const conversationRef = useRef(null);
+  const [conversationId, setConversationId] = useState(() => crypto.randomUUID());
   const recording = recordPhase === "recording";
   const preparing = recordPhase === "starting" || recordPhase === "stopping";
   const busy = pending || recording || preparing;
@@ -130,6 +137,7 @@ export default function App() {
   function resetConversation(newEmployee = employee) {
     if (busy || sendingRef.current) return;
     setEmployee(newEmployee);
+    setConversationId(crypto.randomUUID());
     setMessages([]);
     setDraft("");
     setError("");
@@ -144,11 +152,12 @@ export default function App() {
     setPending(true);
     setError("");
     try {
-      const result = await requestAnswer(employee, text, clip);
+      const result = await requestAnswer(employee, text, clip, conversationId);
       setMessages((previous) => [...previous,
         { id: ++nextId.current, role: "user", text: result.question, spoken: !!clip },
         { id: ++nextId.current, role: "assistant", text: result.answer.text,
-          sources: result.answer.sources, spoken: !!clip, speech: result.speech },
+          sources: result.answer.sources, spoken: !!clip, speech: result.speech,
+          ticketOffer: result.answer.ticket_offer },
       ]);
       setDraft("");
       discardRecording();
@@ -286,7 +295,11 @@ export default function App() {
               )}
             </div>
           </article>
-          {messages.map((message) => <Message key={message.id} message={message} />)}
+          {messages.map((message, index) => (
+            <Message key={message.id} message={message} busy={busy || !!recorded}
+              onConfirm={index === messages.length - 1 ? () => void send("Yes, create a ticket", null) : undefined}
+              onDecline={() => void send("No thanks", null)} />
+          ))}
           {pending && (
             <div className="message message-agent" role="status">
               <Avatar />
